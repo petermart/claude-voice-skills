@@ -761,16 +761,27 @@ class Daemon:
             done = len(items)
 
     def watch_other_speech(self):
-        """The TL;DR Stop hook and its 'Ok / On it' acks play through their own player (pid in
-        <tmp>/claude-tldr/player.pid). Treat the mic as muted while that player runs, like our own speech."""
-        pidfile = os.path.join(tempfile.gettempdir(), "claude-tldr", "player.pid")
+        """Mute the mic while any Claude voice is playing: the TL;DR Stop hook, its 'Ok / On it' acks,
+        the attention cue, or the same from other sessions and subagents. They all play files from
+        <tmp>/claude-tldr or ~/.claude/skills through pw-play / paplay / aplay / ffplay, so scan /proc for
+        those players instead of trusting one pid file (several can play at once, and attention writes none)."""
+        players = {"pw-play", "pw-cat", "paplay", "aplay", "ffplay"}
+        marks = ("claude-tldr", "/.claude/skills/")
         while not self.stop.wait(0.15):
-            try:
-                pid = int(open(pidfile).read().strip())
-                cmdline = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="ignore")
-            except (OSError, ValueError):
-                continue
-            if "play" in cmdline:                    # pw-play / paplay / aplay / ffplay, not a recycled pid
+            playing = False
+            for pid in os.listdir("/proc"):
+                if not pid.isdigit():
+                    continue
+                try:
+                    if open(f"/proc/{pid}/comm").read().strip() not in players:
+                        continue
+                    cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="ignore")
+                except OSError:
+                    continue
+                if any(m in cmd for m in marks):
+                    playing = True
+                    break
+            if playing:
                 self.mute_until = max(self.mute_until, time.time() + 1.0)
 
     def set_eyes(self, on):
