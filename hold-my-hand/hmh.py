@@ -26,13 +26,15 @@ import tempfile
 import base64, glob, importlib.util, io, json, os, queue, random, re, shutil, signal, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VENV_PY = os.path.join(HERE, ".venv", "bin", "python")
+sys.path.insert(0, HERE)
+import plat                                   # Linux / macOS / Windows differences live here
+VENV_PY = plat.venv_python(HERE)
 if os.path.realpath(sys.executable) != os.path.realpath(VENV_PY) and os.path.exists(VENV_PY):
     os.execv(VENV_PY, [VENV_PY, os.path.abspath(__file__)] + sys.argv[1:])   # always run inside the skill's venv
 
 PROFILE = "listen" if os.environ.get("HMH_PROFILE") == "listen" else "hand"
 LISTEN = PROFILE == "listen"                 # "listen": voice only, no screenshots ("listen" / "stop listening")
-_RUN = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/hold-my-hand-{os.getuid()}"
+_RUN = plat.run_dir()
 STATE = os.path.join(_RUN, "listen" if LISTEN else "hold-my-hand")
 OTHER_PIDFILE = os.path.join(_RUN, "hold-my-hand" if LISTEN else "listen", "daemon.pid")
 LISTEN_CONTROL = os.path.join(_RUN, "listen", "control")     # "eyes on" / "eyes off", written by hmh.py start/stop
@@ -140,55 +142,37 @@ def set_status(**kw):
 
 
 def helper_pids(profile=None):
-    """Every running `hmh.py run` daemon of this user, found from /proc rather than the pid file (a pid file
-    overwritten by a second start once left an old helper running for half an hour, answering the same mic)."""
+    """Every running `hmh.py run` daemon of this user, found from the process list rather than the pid file
+    (a pid file overwritten by a second start once left an old helper running for half an hour, answering the same mic)."""
     profile = profile or PROFILE
     me = os.path.abspath(__file__); found = []
-    for d in os.listdir("/proc"):
-        if not d.isdigit() or int(d) == os.getpid():
+    for pid, _name, argv, env in plat.processes():
+        if me not in argv or "run" not in argv:
             continue
-        try:
-            if os.stat(f"/proc/{d}").st_uid != os.getuid():
-                continue
-            argv = open(f"/proc/{d}/cmdline", "rb").read().split(b"\0")
-            if me.encode() not in argv or b"run" not in argv:
-                continue
-            env = open(f"/proc/{d}/environ", "rb").read().split(b"\0")
-            prof = "listen" if b"HMH_PROFILE=listen" in env else "hand"
-            if prof == profile:
-                found.append(int(d))
-        except OSError:
-            continue
+        prof = "listen" if env.get("HMH_PROFILE") == "listen" else "hand"
+        if prof == profile:
+            found.append(pid)
     return found
 
 
 def kill_helpers(pids, wait=10):
     for pid in pids:
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            pass
+        plat.terminate(pid)
     end = time.time() + wait
     while time.time() < end and any(_alive(p) for p in pids):
         time.sleep(0.3)
     for pid in pids:
         if _alive(pid):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
+            plat.terminate(pid, hard=True)
 
 
 def _alive(pid):
-    try:
-        os.kill(pid, 0); return True
-    except OSError:
-        return False
+    return plat.alive(pid)
 
 
 def _pid_alive(pidfile):
     try:
-        os.kill(int(open(pidfile).read()), 0); return True
+        return plat.alive(int(open(pidfile).read()))
     except Exception:
         return False
 
@@ -196,7 +180,8 @@ def _pid_alive(pidfile):
 def running_pid():
     try:
         pid = int(open(PIDFILE).read())
-        os.kill(pid, 0)
+        if not plat.alive(pid):
+            raise OSError
         return pid
     except Exception:
         pids = helper_pids()
@@ -292,7 +277,7 @@ def snap_monitor(px=None):
     o = out_path("look")
     raw = o.replace(".jpg", "-raw.png")
     try:
-        subprocess.run(["spectacle", "-b", "-n", "-m", "-o", raw], timeout=20, capture_output=True)
+        plat.screenshot(raw)
         data, _ = resized(raw, px or cfg()["full_px"]); open(o, "wb").write(data); os.remove(raw)
         return o
     except Exception as e:
@@ -309,7 +294,7 @@ def cmd_look(args):
 def cmd_desktop(args):
     o = out_path("desktop")
     raw = o.replace(".jpg", "-raw.png")
-    subprocess.run(["spectacle", "-b", "-n", "-f", "-o", raw], timeout=20, capture_output=True)
+    plat.screenshot(raw, every_monitor=True)
     data, size = resized(raw, cfg()["full_px"]); open(o, "wb").write(data); os.remove(raw)
     print(o); print(f"all monitors side by side, {size[0]}x{size[1]}")
 
@@ -333,8 +318,8 @@ def say(text, wait=True):
     if not text:
         return
     try:
-        p = speaker().speak(text)
-        if wait:
+        p = speaker().speak(text) if os.path.exists(os.path.join(TLDR_DIR, "speak-tldr.py")) else plat.speak_fallback(text)
+        if wait and p:
             p.wait(timeout=180)
     except Exception as e:
         log(f"say failed: {e!r}")
@@ -379,7 +364,7 @@ def ack_sound():
     dirs = sorted(glob.glob(os.path.join(TLDR_DIR, "roger-cache", "*")), key=os.path.getmtime)
     wavs = glob.glob(os.path.join(dirs[-1], "*.wav")) if dirs else []
     if wavs:
-        subprocess.run(["pw-play", random.choice(wavs)], timeout=10, capture_output=True)
+        plat.play(random.choice(wavs))
 
 
 # ---------------------------------------------------------------- the helper's Claude session
@@ -401,7 +386,7 @@ class Claude:
                "--setting-sources", "", "--add-dir", STATE, "--allowedTools", *tools]
         self.proc = subprocess.Popen(cmd, cwd=STATE, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=open(os.path.join(STATE, "claude.err"), "a"), text=True, bufsize=1,
-                                     start_new_session=True)
+                                     **plat.detached())
         self.lines = queue.Queue()
         threading.Thread(target=self._read, args=(self.proc, self.lines), daemon=True).start()
         self.turns = 0; self.spent = 0.0
@@ -448,10 +433,7 @@ class Claude:
 
     def close(self):
         if self.proc and self.proc.poll() is None:
-            try:
-                os.killpg(self.proc.pid, signal.SIGTERM)
-            except Exception:
-                pass
+            plat.terminate_group(self.proc)
         self.proc = None
 
 
@@ -646,7 +628,7 @@ class Daemon:
             path = os.path.join(SHOTS, f"{int(t*1000)}.jpg")
             tmp = os.path.join(SHOTS, f".part-{int(t*1000)}.jpg")      # hidden from shots() until complete
             try:
-                subprocess.run(["spectacle", "-b", "-n", "-m", "-o", tmp], timeout=15, capture_output=True)
+                plat.screenshot(tmp)
                 if os.path.exists(tmp):
                     os.replace(tmp, path)
             except Exception as e:
@@ -762,25 +744,15 @@ class Daemon:
 
     def watch_other_speech(self):
         """Mute the mic while any Claude voice is playing: the TL;DR Stop hook, its 'Ok / On it' acks,
-        the attention cue, or the same from other sessions and subagents. They all play files from
-        <tmp>/claude-tldr or ~/.claude/skills through pw-play / paplay / aplay / ffplay, so scan /proc for
-        those players instead of trusting one pid file (several can play at once, and attention writes none)."""
-        players = {"pw-play", "pw-cat", "paplay", "aplay", "ffplay"}
-        marks = ("claude-tldr", "/.claude/skills/")
-        while not self.stop.wait(0.15):
-            playing = False
-            for pid in os.listdir("/proc"):
-                if not pid.isdigit():
-                    continue
-                try:
-                    if open(f"/proc/{pid}/comm").read().strip() not in players:
-                        continue
-                    cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="ignore")
-                except OSError:
-                    continue
-                if any(m in cmd for m in marks):
-                    playing = True
-                    break
+        the attention cue, or the same from other sessions and subagents. They all play files from the
+        TL;DR temp folder or ~/.claude/skills through a player program (pw-play / paplay / aplay / ffplay,
+        afplay on macOS), so watch the process list for those instead of trusting one pid file."""
+        if not plat.PLAYERS:
+            return                                   # Windows plays in-process: nothing to watch
+        marks = ("claude-tldr", os.path.join(".claude", "skills"))
+        while not self.stop.wait(0.3 if not plat.LINUX else 0.15):
+            playing = any(name in plat.PLAYERS and any(m in " ".join(argv) for m in marks)
+                          for _pid, name, argv, _env in plat.processes())
             if playing:
                 self.mute_until = max(self.mute_until, time.time() + 1.0)
 
@@ -951,7 +923,7 @@ def cmd_start(_):
         kill_helpers(others); print("stopped the other voice helper first")
     os.makedirs(STATE, exist_ok=True)
     set_status(state="starting", last_question="", last_answer="", last_heard="")
-    subprocess.Popen([VENV_PY, os.path.abspath(__file__), "run"], cwd=HERE, start_new_session=True,
+    subprocess.Popen([VENV_PY, os.path.abspath(__file__), "run"], cwd=HERE, **plat.detached(),
                      stdin=subprocess.DEVNULL, stdout=open(LOG, "a"), stderr=subprocess.STDOUT)
     for _ in range(90):
         time.sleep(1)
@@ -1077,10 +1049,10 @@ def main():
         try:
             urllib.request.urlopen("http://127.0.0.1:4120/api/state", timeout=1)
         except Exception:
-            subprocess.Popen([VENV_PY, os.path.abspath(__file__), "ui"], start_new_session=True,
+            subprocess.Popen([VENV_PY, os.path.abspath(__file__), "ui"], **plat.detached(),
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(2)
-        subprocess.Popen(["xdg-open", "http://127.0.0.1:4120"])
+        plat.open_url("http://127.0.0.1:4120")
     elif cmd == "say":
         say(" ".join(args[1:]))
     else:

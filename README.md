@@ -15,11 +15,22 @@ Waiting for you to talk costs nothing; only the questions you actually ask reach
 - **Speech to text:** [Parakeet TDT 0.6B v2](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx) via `onnx-asr`, on the CPU. Downloaded once from Hugging Face. Other models (Canary, Whisper, any OpenAI-compatible transcription server) can be picked in a small local web app: `hmh.py app`.
 - **Voice activity detection:** WebRTC VAD. The mic is muted while the helper is talking, so it doesn't hear itself.
 - **Into the chat:** questions go to a local inbox. Claude waits on `hmh.py next --wait N` and answers with `hmh.py answer "..."`.
-- **Speech out:** a `tldr` skill with a `speak-tldr.py` (Kokoro TTS) is expected at `~/.claude/skills/tldr`. Swap `say()` in `hmh.py` for your own TTS if you don't have one.
+- **Speech out:** if a `tldr` skill with `speak-tldr.py` (Kokoro TTS) is at `~/.claude/skills/tldr`, it uses that voice. Otherwise it uses the computer's own voice: `say` on macOS, `spd-say` / `espeak-ng` on Linux, Windows' built-in speech on Windows.
 
-## Requirements
+## Platforms
 
-Linux with PipeWire or PulseAudio. Written on Fedora + KDE Plasma: screenshots use **Spectacle**. On another desktop, change the `spectacle` calls in `hmh.py`.
+Everything that differs between systems is in `hold-my-hand/plat.py`.
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Status | tested daily (Fedora, KDE Plasma) | supported | best effort, untested |
+| Screenshots | Spectacle (monitor under the mouse) | `screencapture` (main display) | Pillow `ImageGrab` |
+| Audio out | `pw-play` / `paplay` / `aplay` | `afplay` | `winsound` |
+| Spotting Claude's own voice | `/proc` | `psutil` | not needed (plays in-process) |
+
+**macOS:** the first time, allow your terminal app (Terminal, iTerm, VS Code, …) to use the **Microphone** and to **Record the Screen** in System Settings → Privacy & Security. Restart the terminal after granting Screen Recording.
+
+**Linux on another desktop:** without Spectacle (KDE), change `screenshot()` in `plat.py` to your tool, e.g. `grim` (Sway/Hyprland) or `gnome-screenshot`.
 
 ## Install
 
@@ -30,6 +41,8 @@ cp -r hold-my-hand listen look ~/.claude/skills/
 python3 -m venv ~/.claude/skills/hold-my-hand/.venv
 ~/.claude/skills/hold-my-hand/.venv/bin/pip install -r requirements.txt
 ```
+
+On Windows, use `py -m venv` and `.venv\Scripts\pip`.
 
 Then in Claude Code, say or type "listen". The first start downloads the speech model (~600 MB).
 

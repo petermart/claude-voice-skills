@@ -5,7 +5,7 @@ description: Voice helper that watches the user's screen and routes their spoken
 
 # Hold My Hand
 
-A background helper on this Fedora/KDE machine. While it's on, it:
+A background helper on this computer (Linux, macOS, or Windows). While it's on, it:
 - screenshots the monitor under the mouse every 5 s into a tmpfs temp folder. Anything older than 5 min is deleted, and the folder is wiped on stop.
 - transcribes each spoken utterance locally (Parakeet by default) and plays a short "Ok"/"On it" so the user knows it was heard.
 - **mode `chat` (default):** puts each question, with a 1568 px screenshot, in an inbox for **the agent in this chat**, i.e. you, whatever model you are. The user sees the questions and answers in this chat. You speak your reply through the helper, which mutes the mic while it talks.
