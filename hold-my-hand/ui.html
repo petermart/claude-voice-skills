@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speech Models</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1d1d1b;--mute:#6b6a66;--line:#e2e0da;--accent:#2f6f5e;--accent-ink:#fff;--warn:#a5521b}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#161615;--card:#20201e;--ink:#ecebe6;--mute:#9a988f;--line:#33322f;--accent:#5fb39b;--accent-ink:#0d1a16;--warn:#e39a62}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+main{max-width:760px;margin:0 auto;padding:28px 16px 60px}
+h1{font-size:22px;margin:0 0 4px}
+.sub{color:var(--mute);margin:0 0 22px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:18px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--mute)}
+.dot.on{background:var(--accent)}
+.grow{flex:1}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:7px;padding:6px 12px;cursor:pointer}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+.model{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;align-items:start}
+.model.active{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.model input[type=radio]{margin-top:5px;accent-color:var(--accent)}
+.name{font-weight:600}
+.note{color:var(--mute);font-size:14px;grid-column:2}
+.tag{font-size:12px;color:var(--mute)}
+.result{grid-column:2/4;font-size:14px;background:var(--bg);border-radius:6px;padding:6px 8px;display:none}
+.result.show{display:block}
+.http{grid-column:2/4;display:none;gap:8px;flex-wrap:wrap}
+.http.show{display:flex}
+.http input{font:inherit;flex:1;min-width:200px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.err{color:var(--warn)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Hold My Hand: models</h1>
+  <p class="sub">Everything runs locally. The helper switches over a couple of seconds after you save, even while it's running.</p>
+
+  <div class="bar">
+    <span class="dot" id="dot"></span><span id="daemon">…</span>
+    <span class="grow"></span>
+    <button id="rec" class="primary">Record 5 s test clip</button>
+    <button id="testall" disabled>Test all downloaded</button>
+  </div>
+  <div class="bar">
+    <span>Answers from</span>
+    <label><input type="radio" name="be" value="chat"> The chat that started it (see the conversation; works with Claude or local agents)</label>
+    <label><input type="radio" name="be" value="claude"> Hidden Claude</label>
+    <label><input type="radio" name="be" value="local"> Hidden Qwen4 on Gufo (local, free)</label>
+  </div>
+  <p class="sub" id="heard"></p>
+
+  <div id="list"></div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+let S = null;
+async function api(path, body){
+  const r = await fetch(path, body ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json(); if(!r.ok) throw new Error(j.error || r.status); return j;
+}
+function render(){
+  $('#dot').className = 'dot' + (S.running ? ' on' : '');
+  $('#daemon').textContent = S.running ? `Helper is on (${S.daemon})` : 'Helper is off';
+  $('#heard').textContent = S.last_heard ? `Last heard: “${S.last_heard}”` : '';
+  $('#testall').disabled = !S.has_clip;
+  document.querySelectorAll('input[name=be]').forEach(r => r.checked = r.value === S.backend);
+  const list = $('#list');
+  for (const m of S.models){
+    let el = document.getElementById('m-'+m.id);
+    if(!el){
+      el = document.createElement('div'); el.id = 'm-'+m.id; el.className = 'model';
+      el.innerHTML = `<input type="radio" name="m" value="${m.id}"><div><span class="name">${m.id}</span> <span class="tag"></span></div>
+        <div class="acts"><button class="dl">Download</button> <button class="test">Test</button></div>
+        <div class="note">${m.note}</div>
+        <div class="http"><input class="url" placeholder="http://127.0.0.1:8080/v1/audio/transcriptions"><input class="hm" placeholder="model name"></div>
+        <div class="result"></div>`;
+      el.querySelector('input[type=radio]').onchange = () => select(m.id);
+      el.querySelector('.dl').onclick = () => api('/api/download', {model:m.id}).then(s => {S = s; render();});
+      el.querySelector('.test').onclick = () => test(m.id);
+      if (m.id === 'http'){
+        el.querySelector('.url').value = S.http_url; el.querySelector('.hm').value = S.http_model;
+        el.querySelectorAll('.http input').forEach(i => i.onchange = () => select('http'));
+      }
+      list.appendChild(el);
+    }
+    const active = S.active === m.id;
+    el.classList.toggle('active', active);
+    el.querySelector('input[type=radio]').checked = active;
+    el.querySelector('.tag').textContent = (active ? 'active · ' : '') + (m.busy ? (m.busy.startsWith('failed') ? m.busy : 'downloading/loading…') : m.id === 'http' ? 'external server' : m.downloaded ? 'downloaded' : 'not downloaded');
+    el.querySelector('.dl').style.display = (m.downloaded || m.id === 'http') ? 'none' : '';
+    el.querySelector('.dl').disabled = m.busy === 'loading';
+    el.querySelector('.test').disabled = !S.has_clip || (!m.downloaded && m.id !== 'http');
+    el.querySelector('.http').classList.toggle('show', m.id === 'http' && active);
+  }
+}
+async function select(id){
+  const body = {model:id};
+  if (id === 'http'){ const el = document.getElementById('m-http'); body.http_url = el.querySelector('.url').value; body.http_model = el.querySelector('.hm').value; }
+  S = await api('/api/select', body); render();
+}
+async function test(id){
+  const r = document.querySelector('#m-'+id+' .result'); r.classList.add('show'); r.classList.remove('err'); r.textContent = 'Transcribing…';
+  try { const j = await api('/api/test', {model:id});
+    r.textContent = `“${j.text}”  — ${j.seconds}s` + (j.load_seconds > 0.5 ? ` (+${j.load_seconds}s first load)` : ''); }
+  catch(e){ r.classList.add('err'); r.textContent = e.message; }
+}
+$('#rec').onclick = async () => {
+  const b = $('#rec'); b.disabled = true; b.textContent = 'Recording… speak now';
+  try { await api('/api/record', {seconds:5}); } finally { b.disabled = false; b.textContent = 'Record 5 s test clip'; }
+  S = await api('/api/state'); render();
+};
+document.querySelectorAll('input[name=be]').forEach(r => r.onchange = async () => { S = await api('/api/backend', {backend:r.value}); render(); });
+$('#testall').onclick = async () => { for (const m of S.models) if (m.downloaded && m.id !== 'http') await test(m.id); };
+async function poll(){ try { S = await api('/api/state'); render(); } catch(e){} }
+poll(); setInterval(poll, 3000);
+</script>
+</body>
+</html>
