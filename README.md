@@ -15,7 +15,7 @@ Waiting for you to talk costs nothing; only the questions you actually ask reach
 - **Speech to text:** [Parakeet TDT 0.6B v2](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx) via `onnx-asr`, on the CPU. Downloaded once from Hugging Face. Other models (Canary, Whisper, any OpenAI-compatible transcription server) can be picked in a small local web app: `hmh.py app`.
 - **Voice activity detection:** WebRTC VAD. The mic is muted while the helper is talking, so it doesn't hear itself.
 - **Into the chat:** questions go to a local inbox. Claude waits on `hmh.py next --wait N` and answers with `hmh.py answer "..."`.
-- **Speech out:** if a `tldr` skill with `speak-tldr.py` (Kokoro TTS) is at `~/.claude/skills/tldr`, it uses that voice. Otherwise it uses the computer's own voice: `say` on macOS, `spd-say` / `espeak-ng` on Linux, Windows' built-in speech on Windows.
+- **Speech out:** if the [tldr skill](https://github.com/petermart/tldr-skill) (local Kokoro voice) is installed, it uses that voice. Otherwise it uses the computer's own voice: `say` on macOS, `spd-say` / `espeak-ng` on Linux, Windows' built-in speech on Windows.
 
 ## Platforms
 
