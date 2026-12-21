@@ -7,6 +7,7 @@ Talk to [Claude Code](https://claude.com/claude-code) out loud. Speech is turned
 | **listen** | "listen" / "stop listening" | Hands-free voice chat with Claude. No screenshots. |
 | **hold-my-hand** | "hold my hand" / "stop holding my hand" | Same, plus a screenshot every few seconds so Claude can see what you're doing. Good for learning a new app or a setup flow. Inside listen, "hold my hand" turns the screenshots on. |
 | **look** | "can you see this?" | One screenshot on demand. No constant capture. |
+| **jarvis** | "Jarvis, ..." / "Jarvis, stop listening" | Always-on wake word. Everything is transcribed locally, but only sentences with "Jarvis" (plus a few seconds of what came just before, as context) reach Claude, so TV audio and room chatter cost nothing. "Turn on Jarvis" / "Jarvis, switch to listen" hand the mic back and forth. |
 
 Waiting for you to talk costs nothing; only the questions you actually ask reach Claude. Say "use the local model" to have a local LLM answer instead (any OpenAI-compatible server).
 
@@ -37,7 +38,7 @@ Everything that differs between systems is in `hold-my-hand/plat.py`.
 ```bash
 git clone https://github.com/petermart/claude-voice-skills
 cd claude-voice-skills
-cp -r hold-my-hand listen look ~/.claude/skills/
+cp -r hold-my-hand listen look jarvis ~/.claude/skills/
 python3 -m venv ~/.claude/skills/hold-my-hand/.venv
 ~/.claude/skills/hold-my-hand/.venv/bin/pip install -r requirements.txt
 ```

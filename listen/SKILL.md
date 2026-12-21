@@ -13,6 +13,7 @@ The Hold My Hand voice helper with the screen turned off. While it's on, it:
 - stops when the user says "stop listening", and by itself after 3 hours.
 
 It shares code, settings (`config.json`) and the speech-model switcher with `~/.claude/skills/hold-my-hand`. Only one helper owns the mic at a time.
+The wake-word sibling is `~/.claude/skills/jarvis` (only speech around "Jarvis" is sent); starting either stops the other.
 
 ## "Hold my hand" while listening
 - **Said aloud:** listen turns screenshots on in the same session ("I can see your screen now"). Questions keep arriving on the same `[listen]` watcher, now ending in `| screenshot: <path>`. Look at the screen as the hold-my-hand skill describes, using `$L zoom|frames|desktop`.
@@ -21,6 +22,11 @@ It shares code, settings (`config.json`) and the speech-model switcher with `~/.
 - **"Stop listening"** ends everything, with or without the screen on.
 
 `L=~/.claude/skills/listen/listen.py`. It takes the same commands as `hmh.py`. Use the full path in commands.
+
+## Switching to Jarvis
+- **Said aloud** ("turn on Jarvis", "switch to Jarvis", or just "Jarvis"): listen says "switching to Jarvis", stops, and starts Jarvis itself.
+- **Typed, or a spoken question asking for Jarvis that reached you anyway:** run `~/.claude/skills/jarvis/jarvis.py start`; it stops listen.
+- Either way the listen waiter ends with `[listen] switched to jarvis: ...`. Don't restart it: follow the jarvis skill and wait on `jarvis.py next --wait 7100` instead. "Jarvis, switch to listen" hands back the same way.
 
 ## When the user says "listen"
 1. Run `$L start` (up to ~15 s while the speech model loads).

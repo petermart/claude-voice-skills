@@ -32,26 +32,32 @@ VENV_PY = plat.venv_python(HERE)
 if os.path.realpath(sys.executable) != os.path.realpath(VENV_PY) and os.path.exists(VENV_PY):
     os.execv(VENV_PY, [VENV_PY, os.path.abspath(__file__)] + sys.argv[1:])   # always run inside the skill's venv
 
-PROFILE = "listen" if os.environ.get("HMH_PROFILE") == "listen" else "hand"
+PROFILES = ("hand", "listen", "jarvis")
+PROFILE = os.environ.get("HMH_PROFILE") if os.environ.get("HMH_PROFILE") in PROFILES else "hand"
 LISTEN = PROFILE == "listen"                 # "listen": voice only, no screenshots ("listen" / "stop listening")
+JARVIS = PROFILE == "jarvis"                 # "jarvis": voice only, and only speech around the word "Jarvis" goes anywhere
+VOICE_ONLY = LISTEN or JARVIS
 _RUN = plat.run_dir()
-STATE = os.path.join(_RUN, "listen" if LISTEN else "hold-my-hand")
+STATE_NAMES = {"hand": "hold-my-hand", "listen": "listen", "jarvis": "jarvis"}
+STATE = os.path.join(_RUN, STATE_NAMES[PROFILE])
 OTHER_PIDFILE = os.path.join(_RUN, "hold-my-hand" if LISTEN else "listen", "daemon.pid")
 LISTEN_CONTROL = os.path.join(_RUN, "listen", "control")     # "eyes on" / "eyes off", written by hmh.py start/stop
-TAG = "[listen]" if LISTEN else "[hold-my-hand]"
+TAG = {"hand": "[hold-my-hand]", "listen": "[listen]", "jarvis": "[jarvis]"}[PROFILE]
 PHRASE = {   # what it says, per profile
-    "hello": "I'm listening." if LISTEN else "I've got your hand. Ask me anything about your screen.",
-    "bye": "Okay, I'll stop listening." if LISTEN else "Okay, letting go.",
-    "here": "I'm listening." if LISTEN else "I'm here.",
-    "watchdog": "I've been listening for a while, so I'm stopping now." if LISTEN
-                else "I've been holding your hand for a while, so I'm letting go now.",
-    "already": "already listening" if LISTEN else "already holding your hand",
-}
+    "hand": {"hello": "I've got your hand. Ask me anything about your screen.", "bye": "Okay, letting go.",
+             "here": "I'm here.", "watchdog": "I've been holding your hand for a while, so I'm letting go now.",
+             "already": "already holding your hand"},
+    "listen": {"hello": "I'm listening.", "bye": "Okay, I'll stop listening.", "here": "I'm listening.",
+               "watchdog": "I've been listening for a while, so I'm stopping now.", "already": "already listening"},
+    "jarvis": {"hello": "Jarvis is on. Say Jarvis when you need me.", "bye": "Okay, Jarvis is off.", "here": "Yes?",
+               "watchdog": "Jarvis has been on for a long time, so I'm switching off.", "already": "Jarvis is already on"},
+}[PROFILE]
 SHOTS = os.path.join(STATE, "shots")
 OUT = os.path.join(STATE, "out")            # crops/contact sheets made for Claude
 PIDFILE = os.path.join(STATE, "daemon.pid")
 STATUS = os.path.join(STATE, "status.json")
 LOG = os.path.join(STATE, "log.txt")
+HANDOFF = os.path.join(STATE, "handoff")       # name of the profile that took the mic over from this one
 CONFIG = os.path.join(HERE, "config.json")
 TLDR_DIR = os.path.expanduser("~/.claude/skills/tldr")
 
@@ -80,6 +86,13 @@ DEFAULTS = {
     "silence_ms": 900,
     "barge_in_rms": 3000,            # while it's talking, the mic only counts sound louder than this (int16 RMS);
                                      # its own voice through the speakers stays below. Peaks are logged to tune it.
+    # jarvis profile: only speech around the wake word is sent; everything else is transcribed locally and dropped
+    "jarvis_words": ["jarvis", "jarvus", "jarvas", "jarves", "jervis", "javis", "charvis", "garvis", "jar vis"],
+    "jarvis_before_seconds": 8,      # also send what was said up to this long before the "Jarvis" sentence
+    "jarvis_context_chars": 400,     # ...but at most this much of it (TV dialogue can be long)
+    "jarvis_wait_seconds": 8,        # "Jarvis." on its own: wait this long for the request that follows
+    "jarvis_followup_seconds": 8,    # after a spoken answer, the next sentence counts without saying "Jarvis" (0 = off)
+    "jarvis_max_session_minutes": 720,   # watchdog for the jarvis profile (0 = never)
 }
 
 LOOK_RE = re.compile(r"\b(can|could|do|did) you (see|look at|read) (this|that|it|these|my screen|what)\b|\blook(ing)? at (this|that|my screen|the screen|these)\b"
@@ -89,12 +102,41 @@ HAND_START_RE = re.compile(r"^\W*(ok(ay)?\W+)?(hey\W+)?(please\W+)?(now\W+)?hold
 if LISTEN:   # inside listen, "hold my hand" turns the screen on and "stop holding my hand" turns it off again
     STOP_RE = re.compile(r"\b(stop|quit|end|done)\b.{0,8}\blisten(ing)?\b")
     START_RE = re.compile(r"^\W*(ok(ay)?\W+)?(hey\W+)?(please\W+)?(start\W+)?listen(ing)?\W*$")
+elif JARVIS:   # stop phrases only count in a sentence that also says "Jarvis" (checked in the daemon)
+    STOP_RE = re.compile(r"\b(stop|quit|end|done)\b.{0,8}\blisten(ing)?\b|\b(go to sleep|switch off|shut down|power down)\b\W*$")
+    START_RE = re.compile(r"^$")
 else:
     STOP_RE, START_RE = HAND_STOP_RE, HAND_START_RE
 # short spoken commands that switch who answers (only matched on utterances of 12 words or fewer)
 TO_CLAUDE_RE = re.compile(r"\b(use|switch( back)? to|go back to|send (it|this|them) (back )?to|answer with)\b.{0,25}\b(claude|claud|clawed|clawd|claude's|clod|clyde|cloud|cloudy|the cloud)\b")
 TO_LOCAL_RE = re.compile(r"\b(use|switch( back)? to|go back to|answer with)\b.{0,25}\b(local|locally|qwen|quinn|quin|gwen|gufo|goofo|goofy|gofo)\b")
 TO_CHAT_RE = re.compile(r"\b(use|switch( back)? to|send (it|this|them) to|answer in)\b.{0,25}\b(the )?(chat|chad|chap|channel|terminal|session|conversation)\b")
+SWITCH_VERBS = (r"\b(turn on|start|switch( over)? to|change to|go to|use|enable|activate|wake up|bring up|call|"
+                r"hand (it |this )?over to|give me)\b")
+
+
+def switch_target(norm, words):
+    """A spoken request to hand the mic to another profile ("turn on Jarvis", "switch to listen"), or None."""
+    alts = "|".join(r"\s+".join(map(re.escape, w.lower().split())) for w in words)
+    if not JARVIS and len(norm.split()) <= 10 and (
+            re.search(SWITCH_VERBS + rf".{{0,15}}\b({alts})('s|s)?\b", norm)
+            or re.fullmatch(rf"\W*((hey|ok(ay)?|hi)\s+)?({alts})('s|s)?\W*", norm)):
+        return "jarvis"
+    if JARVIS and re.search(r"\b(switch|change|go)( back)? to (listen(ing)?|listen mode)\b|\blisten to everything\b", norm):
+        return "listen"
+    return None
+
+
+def handoff_msg():
+    try:
+        to = open(HANDOFF).read().strip()
+    except OSError:
+        return None
+    w = os.path.expanduser(f"~/.claude/skills/{to}/{to}.py") if to != "hand" else os.path.join(HERE, "hmh.py")
+    return (f"{TAG} switched to {to}: this helper is off and {to} has the mic. Stop waiting on this one and, "
+            f"if {to} is running, wait on `{w} next --wait 7100` instead (`{w} status` to check). Follow the {to} skill.")
+
+
 INBOX = os.path.join(STATE, "inbox.jsonl")      # questions for the chat agent (dispatch "chat")
 OUTBOX = os.path.join(STATE, "outbox.jsonl")    # answers the chat agent wants spoken
 CURSOR = os.path.join(STATE, "inbox.cursor")    # id of the last question handed to the chat agent
@@ -149,7 +191,7 @@ def helper_pids(profile=None):
     for pid, _name, argv, env in plat.processes():
         if me not in argv or "run" not in argv:
             continue
-        prof = "listen" if env.get("HMH_PROFILE") == "listen" else "hand"
+        prof = env.get("HMH_PROFILE") if env.get("HMH_PROFILE") in PROFILES else "hand"
         if prof == profile:
             found.append(pid)
     return found
@@ -590,7 +632,12 @@ class Daemon:
         self.stop = threading.Event()
         self.mute_until = 0.0          # ignore the mic while we are talking (no echo questions)
         self.mute_peak = 0.0           # loudest frame heard while talking, logged to tune barge_in_rms
-        self.eyes = not LISTEN         # screenshots on? listen starts without them; "hold my hand" turns them on
+        self.eyes = not VOICE_ONLY     # screenshots on? listen starts without them; "hold my hand" turns them on
+        self.recent = []               # jarvis: [(end time, text)] of recent sentences, for context
+        self.pending = None            # jarvis: (time, text) of a bare "Jarvis" waiting for the request after it
+        self.followup_until = 0.0      # jarvis: no wake word needed until then (just after a spoken answer)
+        self.jarvis_re = None
+        self.handoff = None            # profile to start after this one shuts down (spoken "turn on Jarvis")
         self.busy = threading.Lock()
         self.utterances = queue.Queue()
         self.cfg_mtime = os.path.getmtime(CONFIG) if os.path.exists(CONFIG) else 0
@@ -699,6 +746,7 @@ class Daemon:
             if not self.stop.is_set():
                 set_status(state="speaking", last_answer=reply)
                 self.speak(reply)
+                self.followup_until = time.time() + self.c.get("jarvis_followup_seconds", 0)
         finally:
             set_status(state="listening")
             self.busy.release()
@@ -739,6 +787,7 @@ class Daemon:
                 log(f"A (chat): {it['text']}")
                 set_status(state="speaking", last_answer=it["text"])
                 self.speak(it["text"])
+                self.followup_until = time.time() + self.c.get("jarvis_followup_seconds", 0)
                 set_status(state="listening")
             done = len(items)
 
@@ -801,11 +850,96 @@ class Daemon:
                 if self.claude:
                     self.claude.c = new
                 set_status(state="listening", mode=mode_name(new))
-            limit = self.c["listen_max_session_minutes" if LISTEN else "max_session_minutes"]
+            limit = self.c["jarvis_max_session_minutes" if JARVIS else "listen_max_session_minutes" if LISTEN
+                           else "max_session_minutes"]
             if limit and time.time() - self.started > limit * 60:
                 log("watchdog: max session length reached")
                 self.speak(PHRASE["watchdog"])
                 self.stop.set()
+
+    # jarvis -----------------------------------------------------
+    def wake_re(self):
+        if self.jarvis_re is None:
+            alts = "|".join(r"\s+".join(map(re.escape, w.lower().split())) for w in self.c["jarvis_words"])
+            self.jarvis_re = re.compile(rf"\b({alts})('s|s)?\b")
+        return self.jarvis_re
+
+    def jarvis_context(self, before):
+        """Sentences heard shortly before `before` (oldest first), capped in length."""
+        win = self.c["jarvis_before_seconds"]
+        prior = [t for end, t in self.recent if before - end <= win]
+        ctx = " ".join(prior)
+        cap = self.c["jarvis_context_chars"]
+        return ("..." + ctx[-cap:]) if len(ctx) > cap else ctx
+
+    def jarvis_send(self, request, context=""):
+        request = request.strip(" ,.!?")
+        if not request and not context:
+            log("jarvis: nothing to send"); return
+        text = request or "(no request after the wake word; see context)"
+        if context:
+            text += f" || context heard just before (may be unrelated, e.g. TV): {context}"
+        self.recent = []                              # don't send the same context twice
+        self.dispatch(text)
+
+    def jarvis_tick(self):
+        """Called while idle: a bare "Jarvis" that got no follow-up in time goes out with its context, if any."""
+        if self.pending and time.time() - self.pending[0] > self.c["jarvis_wait_seconds"]:
+            t0, _ = self.pending; self.pending = None
+            ctx = self.jarvis_context(t0)
+            log("jarvis: no follow-up after the wake word" + ("; sending context" if ctx else "; dropped"))
+            if ctx:
+                self.jarvis_send("", ctx)
+
+    def jarvis_route(self, text, norm):
+        """jarvis profile: decide what (if anything) of this sentence goes to the agent. Returns nothing;
+        dispatches itself. Sentences without the wake word only go into the short context buffer."""
+        now = time.time()
+        self.recent = [(e, t) for e, t in self.recent if now - e <= self.c["jarvis_before_seconds"] + 30]
+        hit = self.wake_re().search(norm)
+        if self.pending:                              # the request after a bare "Jarvis"
+            t0, _ = self.pending; self.pending = None
+            log(f"jarvis: follow-up -> {text}")
+            self.jarvis_send(text, self.jarvis_context(t0)); return
+        if not hit:
+            if now < self.followup_until and len(norm.split()) >= self.c["min_words"]:
+                self.followup_until = 0.0
+                log(f"jarvis: follow-up within the answer window -> {text}")
+                self.jarvis_send(text); return
+            self.recent.append((now, text)); return
+        if STOP_RE.search(norm):
+            return "stop"
+        if switch_target(norm, self.c["jarvis_words"]) == "listen":
+            return "handoff:listen"
+        if len(norm.split()) <= 12:                   # "Jarvis, use Claude" / "use the local model" / "use the chat"
+            want = "claude" if TO_CLAUDE_RE.search(norm) else "local" if TO_LOCAL_RE.search(norm) \
+                else "chat" if TO_CHAT_RE.search(norm) else None
+            if want:
+                log(f"voice command: mode {want}")
+                if want == mode_name(self.c):
+                    self.speak("I'm already doing that.")
+                else:
+                    set_mode(want)
+                return
+        # drop the wake word (and a leading "hey"/"ok") from the request, keep the rest verbatim
+        request = re.sub(r"(?i)^\W*((hey|hi|ok(ay)?|yo)\W+)?", "", text)
+        alts = "|".join(r"\W*".join(map(re.escape, w.split())) for w in self.c["jarvis_words"])
+        request = re.sub(rf"(?i)\b({alts})('s|s)?\b\W*", "", request, count=1).strip(" ,.!?")
+        if len(request.split()) < 2:                  # "Jarvis." / "Hey Jarvis": wait for the request
+            self.pending = (now, text)
+            log("jarvis: wake word heard; waiting for the request")
+            self.speak(PHRASE["here"]); return
+        log(f"jarvis: request -> {request}")
+        self.jarvis_send(request, self.jarvis_context(now - 0.1))
+
+    def dispatch(self, text):
+        if self.c.get("dispatch", "chat") == "chat":
+            log(f"Q -> chat: {text}")
+            self.to_chat(text); return
+        if not self.busy.acquire(blocking=False):
+            log("busy; ignored"); return
+        log(f"Q: {text}")
+        threading.Thread(target=self.answer, args=(text,), daemon=True).start()
 
     def run(self):
         os.makedirs(STATE, exist_ok=True)
@@ -821,6 +955,8 @@ class Daemon:
         self.load_stt()
         for fn in (self.audio_loop, self.watch_config, self.outbox_loop, self.watch_other_speech,
                    self.screenshot_loop) + ((self.watch_control,) if LISTEN else ()):
+            if JARVIS and fn == self.screenshot_loop:
+                continue
             threading.Thread(target=fn, daemon=True).start()
         self.speak(PHRASE["hello"])
         set_status(state="listening")
@@ -829,6 +965,8 @@ class Daemon:
             try:
                 pcm = self.utterances.get(timeout=0.5)
             except queue.Empty:
+                if JARVIS:
+                    self.jarvis_tick()
                 continue
             try:
                 t = time.time(); text = self.stt.transcribe(pcm)
@@ -841,6 +979,24 @@ class Daemon:
             set_status(last_heard=text)
             if is_own_ack(norm):
                 log("ignored: our own acknowledgement"); continue
+            if JARVIS:
+                r = self.jarvis_route(text, norm)
+                if r and r.startswith("handoff:"):
+                    self.handoff = r.split(":", 1)[1]
+                    log(f"voice command: hand over to {self.handoff}")
+                    self.speak("Okay, switching to listen mode.")
+                    break
+                if r == "stop":
+                    if self.claude:
+                        self.claude.close()
+                    self.speak(PHRASE["bye"])
+                    break
+                continue
+            if switch_target(norm, self.c["jarvis_words"]) == "jarvis":   # checked first: "stop listening, turn on Jarvis"
+                self.handoff = "jarvis"
+                log("voice command: hand over to jarvis")
+                self.speak("Okay, switching to Jarvis.")
+                break
             if STOP_RE.search(norm):
                 if self.claude:
                     self.claude.close()
@@ -886,6 +1042,12 @@ class Daemon:
             log(f"Q: {text}")
             threading.Thread(target=self.answer, args=(text,), daemon=True).start()
         self.shutdown()
+        if self.handoff:                               # start the other profile; its start stops nothing of ours now
+            open(HANDOFF, "w").write(self.handoff)
+            subprocess.Popen([VENV_PY, os.path.abspath(__file__), "start"], cwd=HERE, **plat.detached(),
+                             env={**os.environ, "HMH_PROFILE": self.handoff},
+                             stdin=subprocess.DEVNULL, stdout=open(LOG, "a"), stderr=subprocess.STDOUT)
+            log(f"handed the mic to {self.handoff}")
 
     def shutdown(self):
         self.stop.set()
@@ -910,7 +1072,7 @@ class Daemon:
 def cmd_start(_):
     if running_pid():
         print(PHRASE["already"] + " (pid %d)" % running_pid()); return
-    if not LISTEN and _pid_alive(OTHER_PIDFILE):       # listen is on: give it eyes instead of replacing it
+    if PROFILE == "hand" and _pid_alive(OTHER_PIDFILE):   # listen is on: give it eyes instead of replacing it
         open(LISTEN_CONTROL, "w").write("eyes on")
         lst = os.path.expanduser("~/.claude/skills/listen/listen.py")
         print("listen is already running, so it now looks at the screen too (no second helper).\n"
@@ -918,7 +1080,16 @@ def cmd_start(_):
               f"Use `{lst} answer|zoom|frames|desktop` for this session. `hmh.py stop` or \"stop holding my hand\" "
               "turns the screen off and it keeps listening; \"stop listening\" ends it.")
         return
-    others = helper_pids("hand" if LISTEN else "listen")  # the other profile would hear the same mic: stop it
+    try:
+        os.remove(HANDOFF)
+    except OSError:
+        pass
+    others = []
+    for prof in PROFILES:                             # they'd hear the same mic: stop them, and tell their watchers
+        if prof != PROFILE and helper_pids(prof):
+            others += helper_pids(prof)
+            d = os.path.join(_RUN, STATE_NAMES[prof]); os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, "handoff"), "w").write(PROFILE)
     if others:
         kill_helpers(others); print("stopped the other voice helper first")
     os.makedirs(STATE, exist_ok=True)
@@ -930,7 +1101,11 @@ def cmd_start(_):
         s = json.load(open(STATUS)) if os.path.exists(STATUS) else {}
         if s.get("state") == "listening":
             c = cfg(); me = os.path.abspath(__file__)
-            shots_note = "no screenshots" if LISTEN else f"screenshots every {c['interval_seconds']}s"
+            if PROFILE != "hand":                      # the wrapper sets the profile; bare hmh.py would watch the wrong one
+                me = os.path.expanduser(f"~/.claude/skills/{PROFILE}/{PROFILE}.py")
+            shots_note = "no screenshots" if VOICE_ONLY else f"screenshots every {c['interval_seconds']}s"
+            if JARVIS:
+                shots_note += ", only speech around the word Jarvis is sent"
             print(f"on: listening with {s.get('stt_model')}, {shots_note}, mode {mode_name(c)}")
             if mode_name(c) == "chat":
                 print("Spoken questions now come to THIS chat. Pick one way to receive them:\n"
@@ -945,7 +1120,7 @@ def cmd_start(_):
 
 def cmd_stop(_):
     pid = running_pid()
-    if not pid and not LISTEN and _pid_alive(OTHER_PIDFILE):   # hand-on-listen: back to plain listening
+    if not pid and PROFILE == "hand" and _pid_alive(OTHER_PIDFILE):   # hand-on-listen: back to plain listening
         open(LISTEN_CONTROL, "w").write("eyes off")
         print("screen off; listen keeps listening (say or type \"stop listening\" to end it)"); return
     pids = sorted(set(helper_pids() + ([pid] if pid else [])))
@@ -994,7 +1169,7 @@ def cmd_watch(_):
     while running_pid():
         _deliver()
         time.sleep(0.3)
-    print(f"{TAG} stopped: the user let go. Stop watching.", flush=True)
+    print(handoff_msg() or f"{TAG} stopped: the user let go. Stop watching.", flush=True)
 
 
 def cmd_next(args):
@@ -1003,7 +1178,7 @@ def cmd_next(args):
     end = time.time() + wait
     while time.time() < end:
         if not running_pid():
-            print(f"{TAG} stopped: the user let go. Stop calling next."); return
+            print(handoff_msg() or f"{TAG} stopped: the user let go. Stop calling next."); return
         if _deliver(1):
             return
         time.sleep(0.3)
